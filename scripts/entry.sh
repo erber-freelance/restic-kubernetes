@@ -101,11 +101,13 @@ else
     supercronic -passthrough-logs ${CRONTAB_FILE} &
 
     # the exporter reads the repository continuously (stats, locks, check) -> not with disabled continuous backup
-    if [ "${RESTIC_CONT_BACKUP}" = "1" ]; then
+    if [ "${RESTIC_CONT_BACKUP}" != "1" ]; then
+      echo "Continuous backup is disabled -> not starting metrics exporter."
+    elif [ "${RESTIC_EXPORTER_ENABLED}" = "1" ]; then
       echo "Starting metrics exporter..."
       ./exporter.sh &
     else
-      echo "Continuous backup is disabled -> not starting metrics exporter."
+      echo "Metrics exporter is disabled (RESTIC_EXPORTER_ENABLED=${RESTIC_EXPORTER_ENABLED}) -> not starting metrics exporter."
     fi
 
     echo "Container setup complete."

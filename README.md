@@ -28,7 +28,7 @@ On startup the container:
 3. Then, depending on configuration:
     - `RESTIC_RESTORE=1`: restores `RESTIC_RESTORE_SNAPSHOT` (default `latest`) into `/`. Only if the repository does not exist (exit code `10`) or contains no snapshots at all, the marker file is written instead and the container exits 0 (fresh start, nothing to restore). A failed restore (restic error or failing `pre-restore.d` script) exits non-zero and writes **no** marker, so the next start tries again
     - `RESTIC_INSTANT_BACKUP=1`: runs a single backup and exits
-    - default: starts supercronic with `BACKUP_CRON`/`CHECK_CRON` (job output goes to the container log) and starts the metrics exporter. With `RESTIC_CONT_BACKUP=0` neither `restic unlock` nor `restic init` are run, no cron entries (`BACKUP_CRON`, `CHECK_CRON`) are installed and the metrics exporter is not started: an idle sidecar that leaves the repository untouched, for on-demand backups/restores (see below). A missing repository (exit code `10`) is skipped, any other repository error aborts the container as above
+    - default: starts supercronic with `BACKUP_CRON`/`CHECK_CRON` (job output goes to the container log) and starts the metrics exporter (unless `RESTIC_EXPORTER_ENABLED=0`). With `RESTIC_CONT_BACKUP=0` neither `restic unlock` nor `restic init` are run, no cron entries (`BACKUP_CRON`, `CHECK_CRON`) are installed and the metrics exporter is not started: an idle sidecar that leaves the repository untouched, for on-demand backups/restores (see below). A missing repository (exit code `10`) is skipped, any other repository error aborts the container as above
 
 Additional behavior:
 
@@ -65,6 +65,7 @@ The image runs as root by default but works as any user (e.g. `securityContext.r
 | `RESTIC_SCRIPTS_DIR` | `/restic-scripts` | Directory containing hook script subdirectories |
 | `RESTIC_CACHE_DIR` | `/tmp/restic-cache` | restic cache directory (writable for any user) |
 | `CRONTAB_FILE` | `/tmp/crontab` | Where the generated crontab is written |
+| `RESTIC_EXPORTER_ENABLED` | `1` | `0`: don't start the metrics exporter (e.g. when one central exporter watches a shared repository) |
 | `REFRESH_INTERVAL` | `600` | Metrics exporter refresh interval in seconds |
 | `NICE_ADJUST` | `10` | Nice priority adjustment for backup/check runs |
 | `IONICE_CLASS` | `2` | ionice scheduling class (best-effort) |
