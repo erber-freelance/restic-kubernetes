@@ -19,12 +19,16 @@ Based on `restic/restic` (alpine, multi-arch: amd64/arm64) — restic comes from
 
 On startup the container:
 
+0. With `RESTIC_RESTORE=1` and an existing marker file `${RESTIC_DATA_DIR}/restic-restored.txt` (restore already happened): exits 0 immediately without touching the repository
 1. Runs `restic unlock` (skipped with `RESTIC_CONT_BACKUP=0`)
-2. Checks the repository at `RESTIC_REPOSITORY` and initializes it (`restic init`) if it does not exist or is malformed (init skipped with `RESTIC_CONT_BACKUP=0`)
+2. Checks the repository at `RESTIC_REPOSITORY` (`restic snapshots`) and evaluates the restic **exit code**:
+    - `0`: repository exists and is readable
+    - `10` (`repository does not exist`): the repository is missing -> initialized with `restic init` (init skipped with `RESTIC_CONT_BACKUP=0`; with `RESTIC_RESTORE=1` see below)
+    - **any other exit code** (e.g. storage not reachable, wrong password `12`, repository locked `11`, SSH key rejected): the container logs the exit code and the restic error message to stderr and **exits with a non-zero status**. Nothing is initialized, no marker file is written, and no restore is skipped. In an init container this keeps the pod from starting (visibly) instead of starting with an empty volume that would later be backed up over the good snapshots
 3. Then, depending on configuration:
-    - `RESTIC_RESTORE=1`: restores `RESTIC_RESTORE_SNAPSHOT` (default `latest`) into `/`, unless the marker file `${RESTIC_DATA_DIR}/restic-restored.txt` already exists (restore already happened). If the repository is missing, the marker is written instead and the container exits (fresh start, nothing to restore)
+    - `RESTIC_RESTORE=1`: restores `RESTIC_RESTORE_SNAPSHOT` (default `latest`) into `/`. Only if the repository does not exist (exit code `10`) or contains no snapshots at all, the marker file is written instead and the container exits 0 (fresh start, nothing to restore). A failed restore (restic error or failing `pre-restore.d` script) exits non-zero and writes **no** marker, so the next start tries again
     - `RESTIC_INSTANT_BACKUP=1`: runs a single backup and exits
-    - default: starts the cron daemon with `BACKUP_CRON`/`CHECK_CRON`, tails `/var/log/cron.log` (default CMD), and starts the metrics exporter. With `RESTIC_CONT_BACKUP=0` neither `restic unlock` nor `restic init` are run, no cron entries (`BACKUP_CRON`, `CHECK_CRON`) are installed and the metrics exporter is not started: an idle sidecar that leaves the repository untouched, for on-demand backups/restores (see below)
+    - default: starts the cron daemon with `BACKUP_CRON`/`CHECK_CRON`, tails `/var/log/cron.log` (default CMD), and starts the metrics exporter. With `RESTIC_CONT_BACKUP=0` neither `restic unlock` nor `restic init` are run, no cron entries (`BACKUP_CRON`, `CHECK_CRON`) are installed and the metrics exporter is not started: an idle sidecar that leaves the repository untouched, for on-demand backups/restores (see below). A missing repository (exit code `10`) is skipped, any other repository error aborts the container as above
 
 Additional behavior:
 
