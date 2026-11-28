@@ -42,6 +42,8 @@ Occasionally check container logs to see backup results.
 
 The image runs as root by default but works as any user (e.g. `securityContext.runAsUser` matching the app's files): cron, the crontab and the restic cache only use `/tmp`.
 
+**Restore as non-root:** restic (0.19.1) silently ignores permission errors of `lchown` when restoring as a non-root user (exit code 0, no message). Every restored file then belongs to the running UID, not to the owner stored in the snapshot. Run the restore initContainer (`RESTIC_RESTORE=1`) as non-root only for volumes whose files belong to a single owner; otherwise run it as root. The backup sidecar can run as the app's UID independently of this.
+
 ## Environment variables
 
 | Variable | Default | Description |
@@ -65,7 +67,7 @@ The image runs as root by default but works as any user (e.g. `securityContext.r
 | `RESTIC_SCRIPTS_DIR` | `/restic-scripts` | Directory containing hook script subdirectories |
 | `RESTIC_CACHE_DIR` | `/tmp/restic-cache` | restic cache directory (writable for any user) |
 | `CRONTAB_FILE` | `/tmp/crontab` | Where the generated crontab is written |
-| `RESTIC_EXPORTER_ENABLED` | `1` | `0`: don't start the metrics exporter (e.g. when one central exporter watches a shared repository) |
+| `RESTIC_EXPORTER_ENABLED` | `1` | `0`: don't start the metrics exporter although `RESTIC_CONT_BACKUP=1` (e.g. when one central exporter watches a shared repository). The exporter only runs with `RESTIC_CONT_BACKUP=1` **and** `RESTIC_EXPORTER_ENABLED=1` |
 | `REFRESH_INTERVAL` | `600` | Metrics exporter refresh interval in seconds |
 | `NICE_ADJUST` | `10` | Nice priority adjustment for backup/check runs |
 | `IONICE_CLASS` | `2` | ionice scheduling class (best-effort) |
