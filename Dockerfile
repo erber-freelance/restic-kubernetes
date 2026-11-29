@@ -11,7 +11,9 @@ RUN go install -ldflags "-X main.version=v${INFLUX_CLI_VERSION} -X main.date=$(d
 # restic 0.19.x required: restic-exporter 2.x needs total_blob_count in `restic stats --json` ##versions: https://hub.docker.com/r/restic/restic
 FROM restic/restic:0.19.1
 
-ARG TARGETARCH=amd64
+# set by buildx per platform; a default here would override it and put an
+# amd64 kubectl into the arm64 image
+ARG TARGETARCH
 
 ARG IMAGE_VERSION=latest
 
@@ -32,16 +34,20 @@ ENV RESTIC_RESTORE_SNAPSHOT="latest"
 ENV RESTIC_CONT_BACKUP="1"
 ENV RESTIC_BACKUP_ON_EXIT="1"
 ENV RESTIC_INSTANT_BACKUP="0"
+ENV RESTIC_EXPORTER_ENABLED="1"
 ENV REFRESH_INTERVAL="600"
 ENV RESTIC_SCRIPTS_DIR="/restic-scripts"
 ENV RESTIC_MARKER_FILE_SUBDIR="/"
 ENV RESTIC_BACKUP_OPTIONS=""
 ENV RESTIC_RESTORE_OPTIONS=""
+# writable for any user, so the image also runs as non-root
+ENV RESTIC_CACHE_DIR="/tmp/restic-cache"
+ENV CRONTAB_FILE="/tmp/crontab"
 
 WORKDIR /
 
-# crond/crontab come from busybox in the base image
-RUN apk add --no-cache py3-pip curl mysql-client mariadb-connector-c tini
+# supercronic instead of busybox crond: it runs as any user (crond needs root)
+RUN apk add --no-cache py3-pip curl mysql-client mariadb-connector-c tini supercronic
 
 # ##versions: https://github.com/ngosang/restic-exporter/releases
 ARG RESTIC_EXPORTER_VERSION=2.1.2
@@ -61,7 +67,7 @@ RUN set -e; \
 ARG KUBECTL_VERSION=1.37.1
 RUN set -e; \
     cd /tmp; \
-    curl -sLO "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/${TARGETARCH}/kubectl"; \
+    curl -fsSLO "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/${TARGETARCH}/kubectl"; \
     mv kubectl /usr/local/bin/; \
     chmod +x /usr/local/bin/kubectl
 

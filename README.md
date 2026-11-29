@@ -13,18 +13,22 @@ Based on `restic/restic` (alpine, multi-arch: amd64/arm64) — restic comes from
 
 - restic-exporter (Prometheus metrics, see `RESTIC_EXPORTER_VERSION` in Dockerfile)
 - InfluxDB v2 CLI (built from the official `influx-cli` module, see `INFLUX_CLI_VERSION` in Dockerfile)
-- kubectl, mysql-client, crond (busybox), tini
+- kubectl, mysql-client, supercronic, tini
 
 ## Behavior
 
 On startup the container:
 
+0. With `RESTIC_RESTORE=1` and an existing marker file `${RESTIC_DATA_DIR}/restic-restored.txt` (restore already happened): exits 0 immediately without touching the repository
 1. Runs `restic unlock` (skipped with `RESTIC_CONT_BACKUP=0`)
-2. Checks the repository at `RESTIC_REPOSITORY` and initializes it (`restic init`) if it does not exist or is malformed (init skipped with `RESTIC_CONT_BACKUP=0`)
+2. Checks the repository at `RESTIC_REPOSITORY` (`restic snapshots`) and evaluates the restic **exit code**:
+    - `0`: repository exists and is readable
+    - `10` (`repository does not exist`): the repository is missing -> initialized with `restic init` (init skipped with `RESTIC_CONT_BACKUP=0`; with `RESTIC_RESTORE=1` see below)
+    - **any other exit code** (e.g. storage not reachable, wrong password `12`, repository locked `11`, SSH key rejected): the container logs the exit code and the restic error message to stderr and **exits with a non-zero status**. Nothing is initialized, no marker file is written, and no restore is skipped. In an init container this keeps the pod from starting (visibly) instead of starting with an empty volume that would later be backed up over the good snapshots
 3. Then, depending on configuration:
-    - `RESTIC_RESTORE=1`: restores `RESTIC_RESTORE_SNAPSHOT` (default `latest`) into `/`, unless the marker file `${RESTIC_DATA_DIR}/restic-restored.txt` already exists (restore already happened). If the repository is missing, the marker is written instead and the container exits (fresh start, nothing to restore)
+    - `RESTIC_RESTORE=1`: restores `RESTIC_RESTORE_SNAPSHOT` (default `latest`) into `/`. Only if the repository does not exist (exit code `10`) or contains no snapshots at all, the marker file is written instead and the container exits 0 (fresh start, nothing to restore). A failed restore (restic error or failing `pre-restore.d` script) exits non-zero and writes **no** marker, so the next start tries again
     - `RESTIC_INSTANT_BACKUP=1`: runs a single backup and exits
-    - default: starts the cron daemon with `BACKUP_CRON`/`CHECK_CRON`, tails `/var/log/cron.log` (default CMD), and starts the metrics exporter. With `RESTIC_CONT_BACKUP=0` neither `restic unlock` nor `restic init` are run, no cron entries (`BACKUP_CRON`, `CHECK_CRON`) are installed and the metrics exporter is not started: an idle sidecar that leaves the repository untouched, for on-demand backups/restores (see below)
+    - default: starts supercronic with `BACKUP_CRON`/`CHECK_CRON` (job output goes to the container log) and starts the metrics exporter (unless `RESTIC_EXPORTER_ENABLED=0`). With `RESTIC_CONT_BACKUP=0` neither `restic unlock` nor `restic init` are run, no cron entries (`BACKUP_CRON`, `CHECK_CRON`) are installed and the metrics exporter is not started: an idle sidecar that leaves the repository untouched, for on-demand backups/restores (see below). A missing repository (exit code `10`) is skipped, any other repository error aborts the container as above
 
 Additional behavior:
 
@@ -34,7 +38,13 @@ Additional behavior:
     - `restic-restored.txt` — written after a successful restore; delete it to force a full restore on next start
     - `restic-restore-inprogress.txt` — written while a restore runs; concurrent backup/restore processes wait for it to disappear
 
+- Incomplete backups (restic exit code `3`) do not fail the run, see [Incomplete backups](#incomplete-backups)
+
 Occasionally check container logs to see backup results.
+
+The image runs as root by default but works as any user (e.g. `securityContext.runAsUser` matching the app's files): cron, the crontab and the restic cache only use `/tmp`.
+
+**Restore as non-root:** restic (0.19.1) silently ignores permission errors of `lchown` when restoring as a non-root user (exit code 0, no message). Every restored file then belongs to the running UID, not to the owner stored in the snapshot. Run the restore initContainer (`RESTIC_RESTORE=1`) as non-root only for volumes whose files belong to a single owner; otherwise run it as root. The backup sidecar can run as the app's UID independently of this.
 
 ## Environment variables
 
@@ -57,6 +67,9 @@ Occasionally check container logs to see backup results.
 | `RESTIC_DATA_DIR` | `/data` | Where marker files are stored |
 | `RESTIC_MARKER_FILE_SUBDIR` | `/` | Subdirectory for marker files within `RESTIC_DATA_DIR` |
 | `RESTIC_SCRIPTS_DIR` | `/restic-scripts` | Directory containing hook script subdirectories |
+| `RESTIC_CACHE_DIR` | `/tmp/restic-cache` | restic cache directory (writable for any user) |
+| `CRONTAB_FILE` | `/tmp/crontab` | Where the generated crontab is written |
+| `RESTIC_EXPORTER_ENABLED` | `1` | `0`: don't start the metrics exporter although `RESTIC_CONT_BACKUP=1` (e.g. when one central exporter watches a shared repository). The exporter only runs with `RESTIC_CONT_BACKUP=1` **and** `RESTIC_EXPORTER_ENABLED=1` |
 | `REFRESH_INTERVAL` | `600` | Metrics exporter refresh interval in seconds |
 | `NICE_ADJUST` | `10` | Nice priority adjustment for backup/check runs |
 | `IONICE_CLASS` | `2` | ionice scheduling class (best-effort) |
@@ -92,9 +105,41 @@ The exporter listens on port `8001` (expose it as a container port and scrape it
 - Global: `restic_snapshots_total`, `restic_size_total`, `restic_uncompressed_size_total`, `restic_blob_count_total`, `restic_compression_ratio`, `restic_check_success`, `restic_locks_total`, ...
 - Per snapshot (labels `client_hostname`, `client_username`, `client_version`, ...): `restic_backup_*` (files/dirs/sizes/duration/timestamp)
 
+- Latest snapshot incomplete: label `snapshot_tags` contains `incomplete` (see [Incomplete backups](#incomplete-backups))
+
 A ready-made Grafana dashboard ships with upstream: https://github.com/ngosang/restic-exporter/blob/main/grafana/grafana_dashboard.json
 
 Alerts for Failed or Outdated Backups: https://github.com/ngosang/restic-exporter#prometheus--alertmanager-rules
+
+## Incomplete backups
+
+restic exits with code `3` when it created a snapshot but could not read some of the source files (e.g. permission denied). That is better than no backup, so `backup.sh` treats it as a **warning** and carries on:
+
+1. Log line `WARNING: backup incomplete (restic exit 3), some files could not be read`; restic's own messages with the affected files stay in the log.
+2. The new snapshot gets the tag `incomplete` (`restic tag --add incomplete <id>`). The id is read from restic's `snapshot <id> saved` line, so the human-readable output stays in the log.
+3. `restic forget`, the restored marker and the `post-backup.d` hooks run as after a successful backup; the run exits `0`.
+
+Every other restic exit code is still a hard error (`Backup failed with status <n>`, same exit code).
+
+If the tagging itself fails (or the snapshot id cannot be determined, e.g. with `--quiet` in `RESTIC_BACKUP_OPTIONS`, which suppresses the `saved` line), the incomplete backup would be invisible to monitoring. The run then logs `ERROR: ...` and exits `1` **after** forget, marker and hooks.
+
+Notes:
+
+- restic stores a tag change as a new snapshot (new id, same content and time); the old snapshot is removed.
+- `restic forget` counts incomplete snapshots like any other. If backups stay incomplete for good, the complete ones are rotated out eventually - that is what the alert below is for.
+- The exporter reports the **newest** snapshot per client with the label `snapshot_tags` (comma separated). Tags are not part of the client identity (`snapshot_hash`), so the series stays the same and the label is empty again after the next complete backup. It also works with a central exporter (`RESTIC_EXPORTER_ENABLED=0` in the sidecars).
+
+Example alert rule (Prometheus):
+
+```yaml
+- alert: ResticBackupIncomplete
+  expr: restic_backup_timestamp{snapshot_tags=~"(.*,)?incomplete(,.*)?"}
+  for: 5m
+  labels:
+    severity: warning
+  annotations:
+    summary: "Latest backup of {{ $labels.client_hostname }} is incomplete (some files could not be read)"
+```
 
 ## Usage
 

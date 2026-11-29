@@ -14,6 +14,32 @@ RESTORE_IN_PROGRESS_TXT="
   Remove this file only if something went wrong during restore."
 
 
+# restic exit code "repository does not exist" (restic >= 0.17; 11 = lock failed, 12 = wrong password)
+RESTIC_EXIT_REPO_NOT_FOUND=10
+
+# restic exit code of a backup that created a snapshot but could not read some source files
+RESTIC_EXIT_INCOMPLETE=3
+# tag restic-exporter reports in the label snapshot_tags
+RESTIC_INCOMPLETE_TAG=incomplete
+
+# Probes the repository with `restic snapshots` (all hosts) and sets:
+#   REPO_STATUS    exit code of restic (0 = repository readable, 10 = does not exist, anything else = error)
+#   REPO_SNAPSHOTS stdout of restic (JSON list of all snapshots in the repository)
+# The restic error message is kept in REPO_ERROR_FILE (caller prints it via printRepoError).
+# Not being able to tell "repository does not exist" from "repository not reachable/locked/wrong
+# password" must never lead to the assumption of a fresh start.
+REPO_ERROR_FILE=/tmp/restic-repo-check.err
+checkRepo() {
+  REPO_SNAPSHOTS=$(restic snapshots --json --host "" 2> ${REPO_ERROR_FILE})
+  REPO_STATUS=$?
+}
+
+printRepoError() {
+  if [ -s ${REPO_ERROR_FILE} ]; then
+    cat ${REPO_ERROR_FILE} >&2
+  fi
+}
+
 markRestored() {
   echo "${RESTORED_TXT}" > ${RESTORED_MARKER_FILE}
 }
@@ -35,6 +61,11 @@ waitForRestoreCompletedAndExit() {
       echo "Waiting for completion ..."
       sleep 5
     done
+    # the other restore removes the in-progress marker also when it fails -> only a restored marker means success
+    if [ ! -f ${RESTORED_MARKER_FILE} ]; then
+      echo "The other restore did not complete successfully ('${RESTORED_MARKER_FILE}' is missing). Exit now." >&2
+      exit 1
+    fi
     echo "Restore completed. Exit now."
     exit 0
   fi
@@ -75,7 +106,10 @@ runScripts() {
       do
           [ -f ${FILE} ] || continue
           echo "Running ${FILE}"
-          sh ./"${FILE}"
+          if ! sh ./"${FILE}"; then
+            echo "Script ${DIR}/${FILE} failed." >&2
+            return 1
+          fi
       done
   fi
 
