@@ -17,6 +17,11 @@ RESTORE_IN_PROGRESS_TXT="
 # restic exit code "repository does not exist" (restic >= 0.17; 11 = lock failed, 12 = wrong password)
 RESTIC_EXIT_REPO_NOT_FOUND=10
 
+# restic exit code of a backup that created a snapshot but could not read some source files
+RESTIC_EXIT_INCOMPLETE=3
+# tag restic-exporter reports in the label snapshot_tags
+RESTIC_INCOMPLETE_TAG=incomplete
+
 # Probes the repository with `restic snapshots` (all hosts) and sets:
 #   REPO_STATUS    exit code of restic (0 = repository readable, 10 = does not exist, anything else = error)
 #   REPO_SNAPSHOTS stdout of restic (JSON list of all snapshots in the repository)

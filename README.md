@@ -38,6 +38,8 @@ Additional behavior:
     - `restic-restored.txt` — written after a successful restore; delete it to force a full restore on next start
     - `restic-restore-inprogress.txt` — written while a restore runs; concurrent backup/restore processes wait for it to disappear
 
+- Incomplete backups (restic exit code `3`) do not fail the run, see [Incomplete backups](#incomplete-backups)
+
 Occasionally check container logs to see backup results.
 
 The image runs as root by default but works as any user (e.g. `securityContext.runAsUser` matching the app's files): cron, the crontab and the restic cache only use `/tmp`.
@@ -103,9 +105,41 @@ The exporter listens on port `8001` (expose it as a container port and scrape it
 - Global: `restic_snapshots_total`, `restic_size_total`, `restic_uncompressed_size_total`, `restic_blob_count_total`, `restic_compression_ratio`, `restic_check_success`, `restic_locks_total`, ...
 - Per snapshot (labels `client_hostname`, `client_username`, `client_version`, ...): `restic_backup_*` (files/dirs/sizes/duration/timestamp)
 
+- Latest snapshot incomplete: label `snapshot_tags` contains `incomplete` (see [Incomplete backups](#incomplete-backups))
+
 A ready-made Grafana dashboard ships with upstream: https://github.com/ngosang/restic-exporter/blob/main/grafana/grafana_dashboard.json
 
 Alerts for Failed or Outdated Backups: https://github.com/ngosang/restic-exporter#prometheus--alertmanager-rules
+
+## Incomplete backups
+
+restic exits with code `3` when it created a snapshot but could not read some of the source files (e.g. permission denied). That is better than no backup, so `backup.sh` treats it as a **warning** and carries on:
+
+1. Log line `WARNING: backup incomplete (restic exit 3), some files could not be read`; restic's own messages with the affected files stay in the log.
+2. The new snapshot gets the tag `incomplete` (`restic tag --add incomplete <id>`). The id is read from restic's `snapshot <id> saved` line, so the human-readable output stays in the log.
+3. `restic forget`, the restored marker and the `post-backup.d` hooks run as after a successful backup; the run exits `0`.
+
+Every other restic exit code is still a hard error (`Backup failed with status <n>`, same exit code).
+
+If the tagging itself fails (or the snapshot id cannot be determined, e.g. with `--quiet` in `RESTIC_BACKUP_OPTIONS`, which suppresses the `saved` line), the incomplete backup would be invisible to monitoring. The run then logs `ERROR: ...` and exits `1` **after** forget, marker and hooks.
+
+Notes:
+
+- restic stores a tag change as a new snapshot (new id, same content and time); the old snapshot is removed.
+- `restic forget` counts incomplete snapshots like any other. If backups stay incomplete for good, the complete ones are rotated out eventually - that is what the alert below is for.
+- The exporter reports the **newest** snapshot per client with the label `snapshot_tags` (comma separated). Tags are not part of the client identity (`snapshot_hash`), so the series stays the same and the label is empty again after the next complete backup. It also works with a central exporter (`RESTIC_EXPORTER_ENABLED=0` in the sidecars).
+
+Example alert rule (Prometheus):
+
+```yaml
+- alert: ResticBackupIncomplete
+  expr: restic_backup_timestamp{snapshot_tags=~"(.*,)?incomplete(,.*)?"}
+  for: 5m
+  labels:
+    severity: warning
+  annotations:
+    summary: "Latest backup of {{ $labels.client_hostname }} is incomplete (some files could not be read)"
+```
 
 ## Usage
 
